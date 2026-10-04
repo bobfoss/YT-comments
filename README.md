@@ -29,6 +29,10 @@ reaching an already indexed page on later runs. It adds referenced video IDs
 and observed titles to YTL and queues metadata for missing videos. Neither
 discovery nor comment capture creates watch occurrences. Hidden history records
 without recoverable video/comment links are skipped rather than fabricated.
+Discovery queues thread captures only for newly indexed participation, including
+new comments in an existing thread. Unchecked participation remains eligible
+after an interrupted run. Discovery does not refresh previously checked threads
+just because they have aged; unchanged history queues no such refreshes.
 
 Only captures with explicit authenticated participation are saved. The first
 capture establishes the YouTube channel ID; changing that identity produces an
@@ -87,7 +91,9 @@ replaces the thread's current comment
 set. Capture status and reported-versus-captured reply counts make incomplete
 coverage visible.
 
-Default thread refresh age is 24 hours. Explicit **Refresh comments** bypasses
+Existing threads refresh alongside their video's metadata scans, with a default
+minimum age of 24 hours; this is not a periodic full-thread refresh schedule.
+Explicit **Refresh comments** bypasses
 the age threshold. Each thread capture has a 500-page bound and records partial
 coverage when exhausted. Schema version 2 adds comment and thread IDs to the
 search index. Existing version 1 databases upgrade in place and rebuild that

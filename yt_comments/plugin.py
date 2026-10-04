@@ -77,12 +77,17 @@ class YTCommentsPlugin:
         if any(not re.fullmatch(r"[A-Za-z0-9_-]{11}", str(v)) for v in video_ids):
             raise ValueError("Expected YouTube video IDs")
         force = params.get("manual") is True
+        pending_only = params.get("pending_only") is True
+        if not (force or video_ids or pending_only):
+            return
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(1, float(self.config["refresh_hours"])))).isoformat().replace("+00:00", "Z")
         with connection(self.db_path) as conn:
             rows = conn.execute("SELECT thread_id,video_id,title,checked_at FROM threads ORDER BY last_activity_at DESC").fetchall()
         requested = set(video_ids)
         for row in rows:
             if requested and row["video_id"] not in requested:
+                continue
+            if pending_only and row["checked_at"]:
                 continue
             if not force and row["checked_at"] and row["checked_at"] >= cutoff:
                 continue
@@ -141,7 +146,7 @@ class YTCommentsPlugin:
         with connection(self.db_path) as conn:
             set_setting(conn, "history_complete", "1")
             set_setting(conn, "history_checked_at", utc_now())
-        planned = runtime.enqueue_process("fetch", {})
+        planned = runtime.enqueue_process("fetch", {"pending_only": True})
         return {"outcome": "complete", "found": total_new, "processed": pages, "message": f"Indexed history; follow-up plan: {planned.get('queued', planned.get('inserted', 0))}"}
 
     def filter_videos(self, query: str) -> dict[str, frozenset[str]]:

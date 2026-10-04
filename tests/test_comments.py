@@ -3,12 +3,13 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from yt_comments.acquisition import CaptureInterrupted, capture_thread, count_value, history_bootstrap, history_next, parse_comments
-from yt_comments.database import connection, initialize, mark_error, search, search_descriptors, store_capture, store_refs, thread_payload
+from yt_comments.database import connection, initialize, mark_error, search, search_descriptors, set_setting, store_capture, store_refs, thread_payload
 from yt_comments.plugin import YTCommentsPlugin
 
 
@@ -278,6 +279,88 @@ class PersistenceTests(unittest.TestCase):
         tasks = list(plugin.plan_worker("fetch", context, {"video_id": ["abcdefghijk"]}))
         self.assertEqual([task["subject_id"] for task in tasks], ["root"])
         context.library_videos.assert_not_called()
+
+    def discovery_fixture(self, records: list, token: str = "") -> tuple[YTCommentsPlugin, Mock]:
+        plugin = YTCommentsPlugin()
+        plugin.db_path = self.path
+        plugin.config = {"refresh_hours": 24}
+        transport = Mock()
+        transport.request_text.return_value = history_html(records, token)
+        plugin.context = SimpleNamespace(my_activity_session=lambda: nullcontext(transport))
+        runtime = Mock()
+        runtime.stop_requested.return_value = False
+        runtime.tasks = []
+
+        def enqueue(worker: str, params: dict) -> dict[str, int]:
+            tasks = list(plugin.plan_worker(worker, Mock(), dict(params, manual=False)))
+            runtime.tasks.extend(tasks)
+            return {"inserted": len(tasks)}
+
+        runtime.enqueue_process.side_effect = enqueue
+        return plugin, runtime
+
+    def test_initial_discovery_backfills_participation_across_history_pages(self):
+        plugin, runtime = self.discovery_fixture([history_record()], "next")
+        with patch("yt_comments.plugin.history_next", return_value=([ref("older.own")], "")) as next_page:
+            result = plugin._discover(runtime)
+        next_page.assert_called_once()
+        self.assertEqual(result["processed"], 2)
+        self.assertEqual(result["found"], 2)
+        self.assertEqual({task["subject_id"] for task in runtime.tasks}, {"root", "older"})
+
+    def test_unchanged_discovery_does_not_refresh_old_complete_partial_or_unavailable_threads(self):
+        with connection(self.path) as conn:
+            store_refs(conn, [ref("complete.own"), ref("partial.own"), ref("unavailable.own")])
+            for status in ("complete", "partial", "unavailable"):
+                conn.execute("UPDATE threads SET checked_at='2020-01-01T00:00:00Z',status=? WHERE thread_id=?", (status, status))
+            set_setting(conn, "history_complete", "1")
+        plugin, runtime = self.discovery_fixture([history_record("complete.own")])
+        result = plugin._discover(runtime)
+        self.assertEqual(result["found"], 0)
+        self.assertEqual(runtime.tasks, [])
+        runtime.enqueue_process.assert_called_once_with("fetch", {"pending_only": True})
+        with connection(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM threads WHERE checked_at='2020-01-01T00:00:00Z'").fetchone()[0], 3)
+
+    def test_discovery_queues_new_threads_new_participation_and_previously_unchecked_work(self):
+        with connection(self.path) as conn:
+            store_refs(conn, [ref(), ref("old.own"), ref("pending.own")])
+            store_capture(conn, self.capture())
+            conn.execute("UPDATE threads SET checked_at='2020-01-01T00:00:00Z' WHERE thread_id='old'")
+            set_setting(conn, "history_complete", "1")
+        plugin, runtime = self.discovery_fixture([
+            history_record("root.new-reply"), history_record("new.own"), history_record("new.second"),
+        ])
+        result = plugin._discover(runtime)
+        self.assertEqual(result["found"], 3)
+        self.assertEqual({task["subject_id"] for task in runtime.tasks}, {"root", "new", "pending"})
+        self.assertEqual(len(runtime.tasks), 3)
+        with connection(self.path) as conn:
+            self.assertIsNotNone(thread_payload(conn, "root"))
+
+    def test_discovery_retries_pending_participation_after_followup_queue_failure(self):
+        plugin, runtime = self.discovery_fixture([history_record()])
+        enqueue = runtime.enqueue_process.side_effect
+        runtime.enqueue_process.side_effect = RuntimeError("Queue interrupted")
+        with self.assertRaisesRegex(RuntimeError, "Queue interrupted"):
+            plugin._discover(runtime)
+        runtime.enqueue_process.side_effect = enqueue
+        result = plugin._discover(runtime)
+        self.assertEqual(result["found"], 0)
+        self.assertEqual([task["subject_id"] for task in runtime.tasks], ["root"])
+
+    def test_existing_threads_refresh_only_for_targeted_stale_video_scans_or_explicit_manual_requests(self):
+        with connection(self.path) as conn:
+            store_refs(conn, [ref("stale.own"), ref("fresh.own"), ref("other.own", "ABCDEFGHIJK")])
+            conn.execute("UPDATE threads SET checked_at='2020-01-01T00:00:00Z'")
+            conn.execute("UPDATE threads SET checked_at='2999-01-01T00:00:00Z' WHERE thread_id='fresh'")
+        plugin, _ = self.discovery_fixture([])
+        for params in ({}, {"manual": False}, {"video_id": []}, {"pending_only": True}):
+            self.assertEqual(list(plugin.plan_worker("fetch", Mock(), params)), [])
+        tasks = list(plugin.plan_worker("fetch", Mock(), {"video_id": "abcdefghijk", "manual": False}))
+        self.assertEqual([task["subject_id"] for task in tasks], ["stale"])
+        tasks = list(plugin.plan_worker("fetch", Mock(), {"manual": True}))
+        self.assertEqual({task["subject_id"] for task in tasks}, {"stale", "fresh", "other"})
 
     def test_video_filter_counts_only_captured_participation_and_searches_context(self):
         plugin = YTCommentsPlugin()

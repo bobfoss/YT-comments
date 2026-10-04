@@ -20,9 +20,14 @@ only comments, and ignores global filters. Keep its navigation and browse API
 behind the generic `browser_collections_v1` host contract.
 
 Backfill only threads discovered in My Activity, then update incrementally and
-alongside video metadata. Use host queues, cookies, proxy, pacing and discovery
-services. Keep authentication mismatch, incomplete capture and unavailable
-threads distinct; failed checks must not erase useful content. Exact timestamps
+alongside video metadata. Discovery queues only unchecked newly indexed
+participation (including new comments in a known thread), retaining pending
+work across interruptions. It must not refresh all old threads on Update.
+Existing checked threads refresh through targeted video metadata scans after
+the configured minimum age, or explicit Refresh comments. Use host queues,
+cookies, proxy, pacing and discovery services. Keep authentication mismatch,
+incomplete capture and unavailable threads distinct; failed checks must not
+erase useful content. Exact timestamps
 are UTC. Retain relative source labels and capture times; derive advancing
 relative ages separately from exact My Activity timestamps and identify their
 approximation in the tooltip. Preserve YouTube's edited marker in both displays.
