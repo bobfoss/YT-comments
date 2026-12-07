@@ -41,8 +41,11 @@ belong to the same account. Cookie ownership, proxy settings, pacing, and queue
 operations remain in YTL. No cookies or profile images are stored by YTC.
 
 Search has a **Videos → Comments** filter with **comments** and **no comments**
-children, plus a **Search in → Comments** field. Counts represent videos with
-captured participating threads; pending history references do not count yet.
+children, plus a **Search in → Comments** field that starts unchecked. Enable
+that field to match comment text and include thread cards in global search;
+explicit field selections are retained in the search URL across reloads.
+Counts represent videos with captured participating threads; pending history
+references do not count yet.
 Selecting **no comments** excludes the separate thread cards. Parent and child
 selections use the shared video-filter controls and persist across reloads.
 In global search, comment cards appear only for a nonblank matching search. One card represents

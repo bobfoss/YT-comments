@@ -218,7 +218,7 @@
     search: {
       capability: 'comment_search', label: 'Comments', serverResults: true,
       sortOptions: [{value: 'most_liked', label: 'Most liked'}],
-      searchField: {key: 'comments', label: 'Comments', defaultEnabled: true, appliesToKinds: ['videos']},
+      searchField: {key: 'comments', label: 'Comments', defaultEnabled: false, appliesToKinds: ['videos']},
       videoFacet: {
         presentLabel: 'comments', absentLabel: 'no comments',
         presentHashParam: 'with-comments', absentHashParam: 'without-comments',
