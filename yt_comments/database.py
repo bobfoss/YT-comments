@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -185,7 +186,10 @@ def thread_payload(conn: sqlite3.Connection, thread_id: str, *, full: bool = Fal
     return result
 
 
-def search_descriptors(conn: sqlite3.Connection, query: str, video_id: str = "", *, browse: bool = False) -> list[dict[str, Any]]:
+def search_descriptors(
+    conn: sqlite3.Connection, query: str, video_id: str = "", *,
+    browse: bool = False, video_ids: frozenset[str] | None = None,
+) -> list[dict[str, Any]]:
     if not query.strip() and not video_id and not browse:
         return []
     conditions = ["EXISTS(SELECT 1 FROM comments c WHERE c.thread_id=t.thread_id AND c.is_current_user=1)"]
@@ -193,6 +197,9 @@ def search_descriptors(conn: sqlite3.Connection, query: str, video_id: str = "",
     if video_id:
         conditions.append("t.video_id=?")
         params.append(video_id)
+    if video_ids is not None:
+        conditions.append("t.video_id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(sorted(video_ids)))
     words = query.strip().split()
     fts = " AND ".join('"' + word.replace('"', '""') + '"' for word in words)
     if fts:

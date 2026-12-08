@@ -376,6 +376,14 @@ class PersistenceTests(unittest.TestCase):
         self.assertFalse(presence["search_match_ids"])
         self.assertEqual(plugin.filter_videos("distinct context")["search_match_ids"], presence["video_ids"])
         self.assertFalse(plugin.filter_videos("notpresent")["search_match_ids"])
+        self.assertEqual(
+            plugin.scoped_search_result_descriptors("distinct context", video_ids=presence["video_ids"]),
+            plugin.search_result_descriptors("distinct context"),
+        )
+        self.assertEqual(
+            plugin.scoped_search_result_descriptors("distinct context", video_ids=frozenset({"ABCDEFGHIJK"})),
+            [],
+        )
 
     def test_blank_global_search_omits_cards_but_video_panel_can_list_threads(self):
         with connection(self.path) as conn:

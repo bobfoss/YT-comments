@@ -191,6 +191,10 @@ class YTCommentsPlugin:
         with connection(self.db_path) as conn:
             return search_descriptors(conn, query)
 
+    def scoped_search_result_descriptors(self, query: str, *, video_ids: frozenset[str]) -> list[dict[str, Any]]:
+        with connection(self.db_path) as conn:
+            return search_descriptors(conn, query, video_ids=video_ids)
+
     def hydrate_search_results(self, ids: list[str], query: str) -> dict[str, dict[str, Any]]:
         with connection(self.db_path) as conn:
             return search_items(conn, ids, query)
