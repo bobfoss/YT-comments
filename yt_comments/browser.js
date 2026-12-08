@@ -122,10 +122,28 @@
     }
     title.append(element('span', 'creator-name', item.title || item.video_id));
     body.append(title);
-    if (item.root_comment) body.append(commentRow(item.root_comment, item.video_id, known, item.query, host));
+    body.append(threadContent(item, host, known));
+    card.append(body);
+    return card;
+  }
+
+  function threadContent(item, host, known = new Map()) {
+    const body = element('div', 'ytc-thread-content');
+    const renderComment = (row, authors) => {
+      const query = item.query || (item.focusIds?.has(row.comment_id) ? item.focusQuery : '');
+      const block = commentRow(row, item.video_id, authors, query, host);
+      if (query && item.focusIds?.has(row.comment_id)) {
+        const author = block.querySelector('.ytc-author');
+        const name = author.textContent;
+        author.textContent = '';
+        highlighted(author, name, query);
+      }
+      return block;
+    };
+    if (item.root_comment) body.append(renderComment(item.root_comment, known));
     const ownReplies = element('div', 'ytc-participant-preview');
     for (const row of item.own_comments || []) {
-      if (row.comment_id !== item.thread_id) ownReplies.append(commentRow(row, item.video_id, known, item.query, host));
+      if (row.comment_id !== item.thread_id) ownReplies.append(renderComment(row, known));
     }
     body.append(ownReplies);
     if (item.match && !item.match.is_current_user && item.match.text !== item.root_comment?.text) {
@@ -140,7 +158,7 @@
     replies.append(element('summary', '', `${count} ${captured === 1 && String(count) === '1' ? 'reply' : 'replies'}`));
     const content = element('div', 'ytc-reply-list'); replies.append(content);
     let loaded = false; let loading = false;
-    replies.addEventListener('toggle', async () => {
+    async function showReplies() {
       ownReplies.hidden = replies.open;
       if (!replies.open || loaded || loading) return;
       loading = true;
@@ -149,16 +167,21 @@
         const full = await host.requestJson(`threads/${encodeURIComponent(item.thread_id)}`);
         const authors = await profiles(full.comments, host);
         content.replaceChildren(...full.comments.filter(row => row.comment_id !== item.thread_id)
-          .map(row => commentRow(row, item.video_id, authors, item.query, host)));
+          .map(row => renderComment(row, authors)));
         loaded = true;
       } catch (error) { content.textContent = error.message; }
       finally { loading = false; }
-    });
+    }
+    replies.addEventListener('toggle', showReplies);
+    body.revealReply = async id => {
+      replies.open = true;
+      await showReplies();
+      return content.querySelector(`[data-comment-id="${CSS.escape(id)}"]`);
+    };
     if (captured || reported) body.append(replies);
     if (item.status !== 'complete') body.append(element('div', 'details ytc-capture-state',
       item.status === 'partial' ? 'Partially captured conversation' : 'Latest check unavailable · saved comments retained'));
-    card.append(body);
-    return card;
+    return body;
   }
 
   async function fetchResults({ query, limit, offset }, host, videoId = '') {
@@ -167,11 +190,11 @@
     return result;
   }
 
-  async function prepareResults(items, host) {
+  async function prepareResults(items, host, options = {}) {
     const rows = items.flatMap(item => [...item.own_comments, ...(item.root_comment ? [item.root_comment] : [])]);
     const [known, videos] = await Promise.all([
       profiles(rows, host),
-      host.libraryVideos(items.map(item => item.video_id)).catch(() => new Map()),
+      options.sharedVideos ? new Map() : host.libraryVideos(items.map(item => item.video_id)).catch(() => new Map()),
     ]);
     for (const item of items) {
       item.known = known;
@@ -196,7 +219,11 @@
         const result = await fetchResults({query: input.value, limit: 20, offset}, host, videoId);
         if (revision !== generation) return;
         if (reset) rows.replaceChildren();
-        for (const item of result.results) rows.append(threadCard(item, host, item.known));
+        for (const item of result.results) {
+          item.focusQuery = panel.focusQuery;
+          item.focusIds = panel.focusIds;
+          rows.append(threadCard(item, host, item.known));
+        }
         offset += result.results.length; total = result.total;
         message.textContent = total ? `${total} participating ${total === 1 ? 'thread' : 'threads'}` : 'No captured participating threads.';
         more.hidden = offset >= total;
@@ -205,6 +232,23 @@
     }
     input.addEventListener('input', () => { ++generation; clearTimeout(timer); timer = setTimeout(() => load(), 180); });
     more.addEventListener('click', () => { if (!busy) load(false); });
+    panel.revealComment = async context => {
+      panel.focusQuery = context.query;
+      panel.focusIds = new Set(context.lines.map(line => line.target.split('/')[1]));
+      const target = [context.target, context.first].find(key => context.lines.some(line => line.target === key)) || context.lines[0]?.target;
+      if (!target) return;
+      const [thread, comment] = target.split('/');
+      await load();
+      const selector = `[data-thread-id="${CSS.escape(thread)}"]`;
+      while (!rows.querySelector(selector) && offset < total && panel.isConnected) {
+        const before = offset;
+        await load(false);
+        if (offset <= before) break;
+      }
+      const card = rows.querySelector(selector);
+      if (comment !== thread) return card?.querySelector('.ytc-thread-content')?.revealReply(comment);
+      return card?.querySelector(`[data-comment-id="${CSS.escape(comment)}"]`);
+    };
     await load();
     return panel;
   }
@@ -228,8 +272,9 @@
       catalogCount: status => Number(status?.pluginStatus?.threads || 0),
       prepareResults,
       renderResult: (item, host) => threadCard(item, host, item.known),
+      renderContent: (item, host) => threadContent(item, host, item.known),
     },
-    videoDetail: {capability: 'comment_threads', render: videoPanel},
+    videoDetail: {capability: 'comment_threads', render: videoPanel, revealMatch: (panel, context) => panel.revealComment(context)},
     entityCards: {
       capability: 'comment_presence', kinds: ['video'],
       prepare: async (entities, host) => (await host.requestJson('videos', {id: entities.map(entity => entity.id)})).videos,

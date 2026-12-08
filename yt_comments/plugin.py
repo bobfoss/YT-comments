@@ -12,7 +12,7 @@ from typing import Any
 
 from . import __version__
 from .acquisition import CaptureInterrupted, capture_thread, history_bootstrap, history_next, utc_now
-from .database import connection, initialize, mark_error, search, search_descriptors, search_items, set_setting, setting, store_capture, store_refs, thread_payload
+from .database import channel_search_lines, connection, initialize, mark_error, search, search_descriptors, search_items, set_setting, setting, store_capture, store_refs, thread_payload
 
 
 class YTCommentsPlugin:
@@ -198,6 +198,10 @@ class YTCommentsPlugin:
     def hydrate_search_results(self, ids: list[str], query: str) -> dict[str, dict[str, Any]]:
         with connection(self.db_path) as conn:
             return search_items(conn, ids, query)
+
+    def channel_search_lines(self, video_ids: list[str], query: str) -> dict[str, list[dict]]:
+        with connection(self.db_path) as conn:
+            return channel_search_lines(conn, video_ids, query)
 
     def handle_api_request(self, method: str, path: str, query: dict[str, list[str]], body: dict[str, Any]):
         if method == "POST" and path == "preferences":

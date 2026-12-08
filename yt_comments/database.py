@@ -186,6 +186,29 @@ def thread_payload(conn: sqlite3.Connection, thread_id: str, *, full: bool = Fal
     return result
 
 
+def _search_expression(query: str) -> str:
+    return " AND ".join('"' + word.replace('"', '""') + '"' for word in query.strip().split())
+
+
+def channel_search_lines(conn: sqlite3.Connection, video_ids: list[str], query: str) -> dict[str, list[dict]]:
+    result: dict[str, list[dict]] = {}
+    for row in conn.execute("""
+        SELECT t.video_id, c.thread_id, c.comment_id,
+               highlight(comments_fts,1,'<mark>','</mark>') AS author,
+               highlight(comments_fts,0,'<mark>','</mark>') AS snippet
+        FROM comments_fts JOIN comments c ON c.rowid=comments_fts.rowid
+        JOIN threads t ON t.thread_id=c.thread_id
+        WHERE comments_fts MATCH ? AND t.video_id IN (SELECT value FROM json_each(?))
+          AND EXISTS(SELECT 1 FROM comments own WHERE own.thread_id=t.thread_id AND own.is_current_user=1)
+        ORDER BY t.last_activity_at DESC, t.thread_id, c.position, c.comment_id
+    """, (_search_expression(query), json.dumps(video_ids))):
+        result.setdefault(row["video_id"], []).append({
+            "target": row["thread_id"] + "/" + row["comment_id"],
+            "snippet": row["author"] + " · " + row["snippet"],
+        })
+    return result
+
+
 def search_descriptors(
     conn: sqlite3.Connection, query: str, video_id: str = "", *,
     browse: bool = False, video_ids: frozenset[str] | None = None,
@@ -200,8 +223,7 @@ def search_descriptors(
     if video_ids is not None:
         conditions.append("t.video_id IN (SELECT value FROM json_each(?))")
         params.append(json.dumps(sorted(video_ids)))
-    words = query.strip().split()
-    fts = " AND ".join('"' + word.replace('"', '""') + '"' for word in words)
+    fts = _search_expression(query)
     if fts:
         conditions.append("t.thread_id IN (SELECT c.thread_id FROM comments_fts f JOIN comments c ON c.rowid=f.rowid WHERE comments_fts MATCH ?)")
         params.append(fts)
@@ -220,7 +242,7 @@ def search_descriptors(
 
 
 def search_items(conn: sqlite3.Connection, ids: list[str], query: str) -> dict[str, dict[str, Any]]:
-    fts = " AND ".join('"' + word.replace('"', '""') + '"' for word in query.strip().split())
+    fts = _search_expression(query)
     results = {}
     for thread_id in ids:
         item = thread_payload(conn, thread_id)
