@@ -107,23 +107,18 @@
   }
 
   function threadCard(item, host, known = new Map()) {
-    const card = element('article', 'card ytc-card');
+    const card = host.ui.createSearchVideoCard({
+      video_id: item.video_id,
+      metadata_title: item.title || item.video_id,
+      metadata_channel: item.channelName,
+      metadata_channel_thumbnail_path: item.channelThumbnailPath,
+    }, {
+      resultKind: 'Comments',
+      thumbnailPlaceholder: true,
+      content: threadContent(item, host, known),
+    });
+    card.classList.add('ytc-card');
     card.dataset.threadId = item.thread_id;
-    const body = element('div', 'body');
-    body.append(element('div', 'details', 'Comments'));
-    const title = element('a', 'video-title creator-chip');
-    title.href = host.ui.localVideoHref(item.video_id);
-    if (item.channelThumbnailPath) {
-      const avatar = element('img', 'channel-avatar');
-      avatar.src = `/${item.channelThumbnailPath.replace(/^\/+/, '')}`;
-      avatar.alt = '';
-      avatar.loading = 'lazy';
-      title.append(avatar);
-    }
-    title.append(element('span', 'creator-name', item.title || item.video_id));
-    body.append(title);
-    body.append(threadContent(item, host, known));
-    card.append(body);
     return card;
   }
 
@@ -186,7 +181,7 @@
 
   async function fetchResults({ query, limit, offset }, host, videoId = '') {
     const result = await host.requestJson('search', { q: query, limit, offset, video_id: videoId });
-    await prepareResults(result.results, host);
+    if (videoId) await prepareResults(result.results, host, {sharedVideos: true});
     return result;
   }
 
@@ -222,7 +217,9 @@
         for (const item of result.results) {
           item.focusQuery = panel.focusQuery;
           item.focusIds = panel.focusIds;
-          rows.append(threadCard(item, host, item.known));
+          const thread = threadContent(item, host, item.known);
+          thread.dataset.threadId = item.thread_id;
+          rows.append(thread);
         }
         offset += result.results.length; total = result.total;
         message.textContent = total ? `${total} participating ${total === 1 ? 'thread' : 'threads'}` : 'No captured participating threads.';
@@ -273,6 +270,8 @@
       prepareResults,
       renderResult: (item, host) => threadCard(item, host, item.known),
       renderContent: (item, host) => threadContent(item, host, item.known),
+      resultKind: 'Comments',
+      cardClass: 'ytc-card',
     },
     videoDetail: {capability: 'comment_threads', render: videoPanel, revealMatch: (panel, context) => panel.revealComment(context)},
     entityCards: {

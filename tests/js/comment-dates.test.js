@@ -46,7 +46,7 @@ function setup() {
       const row = {comment_id: 'root', author_id: 'channel', author_name: '@alias', text: 'Comment',
         posted_at: null, published_label: '5 months ago', estimated_posted_at: '2026-05-02T07:51:54Z',
         last_seen: '2026-10-02T07:51:54Z', is_edited: false, like_count: 1, ...overrides};
-      const card = plugin.search.renderResult({thread_id: 'root', video_id: 'video', root_comment: row,
+      const card = plugin.search.renderContent({thread_id: 'root', video_id: 'video', root_comment: row,
         own_comments: [], status: 'complete'}, host);
       cards.push(card);
       return walk(card).find(node => node.className === 'ytc-time');
