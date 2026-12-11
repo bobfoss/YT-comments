@@ -10,16 +10,6 @@
   };
   const sourceUrl = (video, comment) => `https://www.youtube.com/watch?v=${encodeURIComponent(video)}&lc=${encodeURIComponent(comment)}`;
 
-  function highlighted(node, text, query) {
-    const terms = String(query || '').trim().split(/\s+/).filter(Boolean);
-    if (!terms.length) { node.textContent = text; return; }
-    const pattern = new RegExp(`(${terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
-    for (const part of String(text || '').split(pattern)) {
-      node.append(terms.some(t => t.toLowerCase() === part.toLowerCase())
-        ? element('mark', '', part) : document.createTextNode(part));
-    }
-  }
-
   async function profiles(rows, host) {
     const ids = [...new Set(rows.map(row => row.author_id).filter(Boolean))];
     return host.libraryChannels(ids).catch(() => new Map());
@@ -70,7 +60,7 @@
     return {text, title: `Open comment on YouTube · Last captured ${captured}${evidence}${estimate}`};
   }
 
-  function commentRow(row, videoId, known, query, host) {
+  function commentRow(row, videoId, known, hits, host) {
     const block = element('div', 'ytc-comment');
     block.dataset.commentId = row.comment_id;
     const profile = known.get(row.author_id);
@@ -86,6 +76,8 @@
     const content = element('div', 'ytc-content');
     const header = element('div', 'ytc-author-line');
     const author = element('a', 'ytc-author', name);
+    const authorHit = hits?.find(hit => hit.field === 'comment_author');
+    if (authorHit) host.ui.searchHighlight.apply(author, authorHit);
     author.href = `https://www.youtube.com/channel/${encodeURIComponent(row.author_id)}`;
     author.target = '_blank'; author.rel = 'noreferrer';
     const date = commentDate(row, host);
@@ -98,8 +90,9 @@
       timestamp.dataset.edited = row.is_edited ? '1' : '0';
     }
     header.append(author, timestamp);
-    const text = element('div', 'ytc-text');
-    highlighted(text, row.text, query);
+    const text = element('div', 'ytc-text', row.text);
+    const textHit = hits?.find(hit => hit.field === 'comment_body');
+    if (textHit) host.ui.searchHighlight.apply(text, textHit);
     const likes = row.like_count === null ? row.like_label || 'Unknown' : Number(row.like_count).toLocaleString();
     content.append(header, text, element('div', 'details ytc-likes', `👍 ${likes}`));
     block.append(avatar, content);
@@ -124,27 +117,19 @@
 
   function threadContent(item, host, known = new Map()) {
     const body = element('div', 'ytc-thread-content');
-    const renderComment = (row, authors) => {
-      const query = item.query || (item.focusIds?.has(row.comment_id) ? item.focusQuery : '');
-      const block = commentRow(row, item.video_id, authors, query, host);
-      if (query && item.focusIds?.has(row.comment_id)) {
-        const author = block.querySelector('.ytc-author');
-        const name = author.textContent;
-        author.textContent = '';
-        highlighted(author, name, query);
-      }
-      return block;
-    };
+    const renderComment = (row, authors) => commentRow(row, item.video_id, authors,
+      item.query ? row.hits : item.focusHits?.get(row.comment_id) || row.hits, host);
     if (item.root_comment) body.append(renderComment(item.root_comment, known));
     const ownReplies = element('div', 'ytc-participant-preview');
     for (const row of item.own_comments || []) {
       if (row.comment_id !== item.thread_id) ownReplies.append(renderComment(row, known));
     }
     body.append(ownReplies);
-    if (item.match && !item.match.is_current_user && item.match.text !== item.root_comment?.text) {
+    if (item.reply_match) {
       const match = element('div', 'ytc-match');
-      match.append(element('div', 'details', `Matching reply · ${item.match.author_name}`));
-      const text = element('div', 'ytc-text'); highlighted(text, item.match.text, item.query); match.append(text); body.append(match);
+      match.append(element('div', 'details', 'Matching reply'));
+      match.append(renderComment(item.reply_match, known));
+      body.append(match);
     }
     const replies = element('details', 'ytc-replies');
     const captured = item.captured_replies || 0;
@@ -159,7 +144,7 @@
       loading = true;
       content.textContent = 'Loading replies…';
       try {
-        const full = await host.requestJson(`threads/${encodeURIComponent(item.thread_id)}`);
+        const full = await host.requestJson(`threads/${encodeURIComponent(item.thread_id)}`, {q: item.query});
         const authors = await profiles(full.comments, host);
         content.replaceChildren(...full.comments.filter(row => row.comment_id !== item.thread_id)
           .map(row => renderComment(row, authors)));
@@ -215,8 +200,7 @@
         if (revision !== generation) return;
         if (reset) rows.replaceChildren();
         for (const item of result.results) {
-          item.focusQuery = panel.focusQuery;
-          item.focusIds = panel.focusIds;
+          item.focusHits = panel.focusHits;
           const thread = threadContent(item, host, item.known);
           thread.dataset.threadId = item.thread_id;
           rows.append(thread);
@@ -230,8 +214,12 @@
     input.addEventListener('input', () => { ++generation; clearTimeout(timer); timer = setTimeout(() => load(), 180); });
     more.addEventListener('click', () => { if (!busy) load(false); });
     panel.revealComment = async context => {
-      panel.focusQuery = context.query;
-      panel.focusIds = new Set(context.lines.map(line => line.target.split('/')[1]));
+      panel.focusHits = new Map();
+      for (const line of context.lines) {
+        const id = line.target.split('/')[1];
+        if (!panel.focusHits.has(id)) panel.focusHits.set(id, []);
+        panel.focusHits.get(id).push(line);
+      }
       const target = [context.target, context.first].find(key => context.lines.some(line => line.target === key)) || context.lines[0]?.target;
       if (!target) return;
       const [thread, comment] = target.split('/');

@@ -378,7 +378,14 @@ class PersistenceTests(unittest.TestCase):
         self.assertFalse(plugin.filter_videos("notpresent")["search_match_ids"])
         lines = plugin.channel_search_lines(["abcdefghijk"], "distinct context")["abcdefghijk"]
         self.assertEqual(lines[0]["target"], "root/root")
-        self.assertIn("<mark>distinct</mark>", lines[0]["snippet"])
+        self.assertEqual(lines[0]["field"], "comment_body")
+        self.assertIn("\ufdd0distinct\ufdd1", lines[0]["markedText"])
+        author = result["comments"][0]["author_name"]
+        with connection(self.path) as conn:
+            item = search(conn, author, 5, 0, "newest")["results"][0]
+        root_hit = item["root_comment"]["hits"][0]
+        self.assertEqual(root_hit["field"], "comment_author")
+        self.assertIn("\ufdd0", root_hit["markedText"])
         self.assertEqual(
             plugin.scoped_search_result_descriptors("distinct context", video_ids=presence["video_ids"]),
             plugin.search_result_descriptors("distinct context"),

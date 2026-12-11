@@ -11,6 +11,9 @@ from typing import Any, Iterator
 from .acquisition import utc_now
 from .dates import approximate_posted_at, comment_date_fields
 
+FTS_MARK_START = "\ufdd0"
+FTS_MARK_END = "\ufdd1"
+
 
 @contextmanager
 def connection(path: Path) -> Iterator[sqlite3.Connection]:
@@ -167,7 +170,7 @@ def mark_error(conn: sqlite3.Connection, thread_id: str, message: str) -> None:
                  (utc_now(), message[:1000], thread_id))
 
 
-def thread_payload(conn: sqlite3.Connection, thread_id: str, *, full: bool = False) -> dict[str, Any] | None:
+def thread_payload(conn: sqlite3.Connection, thread_id: str, *, full: bool = False, query: str = "") -> dict[str, Any] | None:
     thread = conn.execute("SELECT * FROM threads WHERE thread_id=?", (thread_id,)).fetchone()
     if not thread:
         return None
@@ -183,6 +186,10 @@ def thread_payload(conn: sqlite3.Connection, thread_id: str, *, full: bool = Fal
     result["captured_replies"] = sum(row["comment_id"] != thread_id for row in comments)
     if full:
         result["comments"] = comments
+        if query.strip():
+            matches = comment_matches(conn, query, [thread_id])
+            for row in comments:
+                row["hits"] = matches.get(thread_id, {}).get(row["comment_id"], {}).get("hits", [])
     return result
 
 
@@ -194,19 +201,45 @@ def channel_search_lines(conn: sqlite3.Connection, video_ids: list[str], query: 
     result: dict[str, list[dict]] = {}
     for row in conn.execute("""
         SELECT t.video_id, c.thread_id, c.comment_id,
-               highlight(comments_fts,1,'<mark>','</mark>') AS author,
-               highlight(comments_fts,0,'<mark>','</mark>') AS snippet
+               highlight(comments_fts,1,?1,?2) AS author,
+               highlight(comments_fts,0,?1,?2) AS body
         FROM comments_fts JOIN comments c ON c.rowid=comments_fts.rowid
         JOIN threads t ON t.thread_id=c.thread_id
         WHERE comments_fts MATCH ? AND t.video_id IN (SELECT value FROM json_each(?))
           AND EXISTS(SELECT 1 FROM comments own WHERE own.thread_id=t.thread_id AND own.is_current_user=1)
         ORDER BY t.last_activity_at DESC, t.thread_id, c.position, c.comment_id
-    """, (_search_expression(query), json.dumps(video_ids))):
-        result.setdefault(row["video_id"], []).append({
-            "target": row["thread_id"] + "/" + row["comment_id"],
-            "snippet": row["author"] + " · " + row["snippet"],
-        })
+    """, (FTS_MARK_START, FTS_MARK_END, _search_expression(query), json.dumps(video_ids))):
+        result.setdefault(row["video_id"], []).extend(comment_hits(row))
     return result
+
+
+def comment_hits(row: sqlite3.Row) -> list[dict]:
+    hits = []
+    for field, label, key in (("comment_author", "Author", "author"), ("comment_body", "", "body")):
+        marked = row[key]
+        if FTS_MARK_START in marked:
+            hits.append({"field": field, "label": label, "markedText": marked,
+                         "target": row["thread_id"] + "/" + row["comment_id"]})
+    return hits
+
+
+def comment_matches(conn: sqlite3.Connection, query: str, ids: list[str]) -> dict[str, dict[str, dict]]:
+    matches: dict[str, dict[str, dict]] = {}
+    if not (expression := _search_expression(query)) or not ids:
+        return matches
+    for row in conn.execute("""
+        SELECT c.*,
+               highlight(comments_fts,1,?1,?2) AS author, highlight(comments_fts,0,?1,?2) AS body
+        FROM comments_fts JOIN comments c ON c.rowid=comments_fts.rowid
+        WHERE comments_fts MATCH ? AND c.thread_id IN (SELECT value FROM json_each(?))
+        ORDER BY c.is_current_user DESC, c.position
+    """, (FTS_MARK_START, FTS_MARK_END, expression, json.dumps(ids))):
+        comment = dict(row)
+        comment["hits"] = comment_hits(row)
+        del comment["author"], comment["body"]
+        comment.update(comment_date_fields(comment))
+        matches.setdefault(row["thread_id"], {})[row["comment_id"]] = comment
+    return matches
 
 
 def search_descriptors(
@@ -242,16 +275,19 @@ def search_descriptors(
 
 
 def search_items(conn: sqlite3.Connection, ids: list[str], query: str) -> dict[str, dict[str, Any]]:
-    fts = _search_expression(query)
+    matching_rows = comment_matches(conn, query, ids)
     results = {}
     for thread_id in ids:
         item = thread_payload(conn, thread_id)
         if item:
-            if fts:
-                match = conn.execute("""SELECT c.author_name,c.text,c.is_current_user FROM comments_fts f
-                    JOIN comments c ON c.rowid=f.rowid WHERE comments_fts MATCH ? AND c.thread_id=?
-                    ORDER BY c.is_current_user DESC,c.position LIMIT 1""", (fts, thread_id)).fetchone()
-                item["match"] = dict(match) if match else None
+            matches = matching_rows.get(thread_id, {})
+            for row in [item["root_comment"], *item["own_comments"]]:
+                if row and (match := matches.get(row["comment_id"])):
+                    row["hits"] = match["hits"]
+            if query.strip():
+                item["match"] = next(iter(matches.values()), None)
+                item["reply_match"] = next((row for key, row in matches.items()
+                                            if key != thread_id and not row["is_current_user"]), None)
             item["query"] = query
             results[thread_id] = item
     return results
