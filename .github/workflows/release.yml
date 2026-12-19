@@ -10,6 +10,6 @@ jobs:
   plugin:
     permissions:
       contents: write
-    uses: bobfoss/YTLibrary/.github/workflows/release.yml@c47b3f7300ea56e9f09f0ac291324ec930595589
+    uses: bobfoss/YTLibrary/.github/workflows/release.yml@a647816ce80dbd6f4cd591a149cefa3b67c95d82
     with:
-      host: c47b3f7300ea56e9f09f0ac291324ec930595589
+      host: a647816ce80dbd6f4cd591a149cefa3b67c95d82
