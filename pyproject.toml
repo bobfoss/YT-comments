@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 readme = "README.md"
 name = "yt-comments"
-version = "0.1.0"
+version = "0.2.0"
 description = "Participating YouTube comment threads for YT Library"
 requires-python = ">=3.11"
 

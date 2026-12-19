@@ -1,0 +1,15 @@
+name: Verify plugin and stage releases
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  plugin:
+    permissions:
+      contents: write
+    uses: bobfoss/YTLibrary/.github/workflows/release.yml@c47b3f7300ea56e9f09f0ac291324ec930595589
+    with:
+      host: c47b3f7300ea56e9f09f0ac291324ec930595589
