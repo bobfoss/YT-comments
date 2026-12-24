@@ -11,6 +11,11 @@ from typing import Any, Iterator
 from .acquisition import utc_now
 from .dates import approximate_posted_at, comment_date_fields
 
+try:
+    from yt_library.search_hits import fts_expression, search_parts
+except ImportError:  # Standalone tools and older YTL installations.
+    fts_expression = None
+
 FTS_MARK_START = "\ufdd0"
 FTS_MARK_END = "\ufdd1"
 
@@ -193,8 +198,14 @@ def thread_payload(conn: sqlite3.Connection, thread_id: str, *, full: bool = Fal
     return result
 
 
-def _search_expression(query: str) -> str:
-    return " AND ".join('"' + word.replace('"', '""') + '"' for word in query.strip().split())
+def search_expression(query: str) -> str:
+    if fts_expression is None:
+        return " AND ".join('"' + word.replace('"', '""') + '"' for word in query.split())
+    expression = fts_expression(query)
+    if '"' in query and len(search_parts(query)) > 1:
+        columns = ("text", "author_name", "comment_id", "thread_id")
+        return "(" + " OR ".join(f"{col} : ({expression})" for col in columns) + ")"
+    return expression
 
 
 def channel_search_lines(conn: sqlite3.Connection, video_ids: list[str], query: str) -> dict[str, list[dict]]:
@@ -208,7 +219,7 @@ def channel_search_lines(conn: sqlite3.Connection, video_ids: list[str], query: 
         WHERE comments_fts MATCH ? AND t.video_id IN (SELECT value FROM json_each(?))
           AND EXISTS(SELECT 1 FROM comments own WHERE own.thread_id=t.thread_id AND own.is_current_user=1)
         ORDER BY t.last_activity_at DESC, t.thread_id, c.position, c.comment_id
-    """, (FTS_MARK_START, FTS_MARK_END, _search_expression(query), json.dumps(video_ids))):
+    """, (FTS_MARK_START, FTS_MARK_END, search_expression(query), json.dumps(video_ids))):
         result.setdefault(row["video_id"], []).extend(comment_hits(row))
     return result
 
@@ -225,7 +236,7 @@ def comment_hits(row: sqlite3.Row) -> list[dict]:
 
 def comment_matches(conn: sqlite3.Connection, query: str, ids: list[str]) -> dict[str, dict[str, dict]]:
     matches: dict[str, dict[str, dict]] = {}
-    if not (expression := _search_expression(query)) or not ids:
+    if not (expression := search_expression(query)) or not ids:
         return matches
     for row in conn.execute("""
         SELECT c.*,
@@ -257,8 +268,8 @@ def search_descriptors(
     if video_ids is not None:
         conditions.append("t.video_id IN (SELECT value FROM json_each(?))")
         params.append(json.dumps(sorted(video_ids)))
-    for operator, fts in (("IN", _search_expression(query)),
-                          ("NOT IN", " OR ".join(_search_expression(term) for term in excluded_terms))):
+    for operator, fts in (("IN", search_expression(query)),
+                          ("NOT IN", " OR ".join(search_expression(term) for term in excluded_terms))):
         if fts:
             conditions.append(f"t.thread_id {operator} (SELECT c.thread_id FROM comments_fts f "
                               "JOIN comments c ON c.rowid=f.rowid WHERE comments_fts MATCH ?)")

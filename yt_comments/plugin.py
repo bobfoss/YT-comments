@@ -12,7 +12,7 @@ from typing import Any
 
 from . import __version__
 from .acquisition import CaptureInterrupted, capture_thread, history_bootstrap, history_next, utc_now
-from .database import channel_search_lines, connection, initialize, mark_error, search, search_descriptors, search_items, set_setting, setting, store_capture, store_refs, thread_payload
+from .database import channel_search_lines, connection, initialize, mark_error, search, search_descriptors, search_expression, search_items, set_setting, setting, store_capture, store_refs, thread_payload
 
 
 class YTCommentsPlugin:
@@ -155,7 +155,7 @@ class YTCommentsPlugin:
             participating = "EXISTS(SELECT 1 FROM comments own WHERE own.thread_id=t.thread_id AND own.is_current_user=1)"
             video_ids = frozenset(row[0] for row in conn.execute(
                 f"SELECT DISTINCT video_id FROM threads t WHERE {participating}"))
-            fts = " AND ".join('"' + word.replace('"', '""') + '"' for word in query.strip().split())
+            fts = search_expression(query)
             matches = frozenset(row[0] for row in conn.execute(f"""
                 SELECT DISTINCT t.video_id FROM comments_fts f
                 JOIN comments c ON c.rowid=f.rowid JOIN threads t ON t.thread_id=c.thread_id

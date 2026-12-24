@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from yt_comments.acquisition import CaptureInterrupted, capture_thread, count_value, history_bootstrap, history_next, parse_comments
 from yt_comments.database import connection, initialize, mark_error, search, search_descriptors, set_setting, store_capture, store_refs, thread_payload
 from yt_comments.plugin import YTCommentsPlugin
+from yt_comments.database import fts_expression
 
 
 def entity(identity, *, own=False, text="hello", replies="0"):
@@ -361,6 +362,27 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual([task["subject_id"] for task in tasks], ["stale"])
         tasks = list(plugin.plan_worker("fetch", Mock(), {"manual": True}))
         self.assertEqual({task["subject_id"] for task in tasks}, {"stale", "fresh", "other"})
+
+    @unittest.skipIf(fts_expression is None, "Requires YTL search_phrases_v1")
+    def test_phrases_stay_in_one_comment_field_and_exclude_the_whole_thread(self):
+        plugin = YTCommentsPlugin()
+        plugin.db_path = self.path
+        result = self.capture()
+        result["comments"][0].update(text="Live stream from a festival", author_name="Someone")
+        with connection(self.path) as conn:
+            store_capture(conn, result)
+        query = 'festival "live stream"'
+        for text in ('"stream live"', '"live festival"', 'someone "live stream"'):
+            self.assertFalse(plugin.filter_videos(text)["search_match_ids"])
+            self.assertEqual(plugin.search_result_descriptors(text), [])
+        self.assertEqual(plugin.filter_videos(query)["search_match_ids"], {"abcdefghijk"})
+        self.assertEqual(len(plugin.search_result_descriptors(query)), 1)
+        collection = lambda params: plugin.handle_api("GET", "collection", params)[1]
+        self.assertEqual(collection({"q": [query]})["total"], 1)
+        self.assertEqual(collection({"excluded_terms": ['"stream live"']})["total"], 1)
+        self.assertEqual(collection({"excluded_terms": ['"live stream"']})["total"], 0)
+        lines = plugin.channel_search_lines(["abcdefghijk"], query)["abcdefghijk"]
+        self.assertIn("\ufdd0Live stream\ufdd1", lines[0]["markedText"])
 
     def test_video_filter_counts_only_captured_participation_and_searches_context(self):
         plugin = YTCommentsPlugin()
