@@ -418,6 +418,10 @@ class PersistenceTests(unittest.TestCase):
             self.assertEqual(payload["offset"], 0)
             self.assertEqual(payload["results"][0]["thread_id"], "root")
         self.assertEqual(plugin.handle_api("GET", "collection", {"q": ["nomatch"]})[1]["total"], 0)
+        for term in ("", "root.own"):
+            page = plugin.handle_api("GET", "collection", {"q": [term], "excluded_terms": ["absent", "hello"]})[1]
+            self.assertEqual((page["total"], page["results"]), (0, []))
+        self.assertEqual(plugin.handle_api("GET", "collection", {"excluded_terms": ["absent"]})[1]["total"], 1)
         self.assertEqual(plugin.handle_api("GET", "search", {"q": [""]})[1]["total"], 0)
         with connection(self.path) as conn:
             conn.execute("UPDATE comments SET is_current_user=0")

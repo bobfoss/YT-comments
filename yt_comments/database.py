@@ -245,6 +245,7 @@ def comment_matches(conn: sqlite3.Connection, query: str, ids: list[str]) -> dic
 def search_descriptors(
     conn: sqlite3.Connection, query: str, video_id: str = "", *,
     browse: bool = False, video_ids: frozenset[str] | None = None,
+    excluded_terms: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     if not query.strip() and not video_id and not browse:
         return []
@@ -256,10 +257,12 @@ def search_descriptors(
     if video_ids is not None:
         conditions.append("t.video_id IN (SELECT value FROM json_each(?))")
         params.append(json.dumps(sorted(video_ids)))
-    fts = _search_expression(query)
-    if fts:
-        conditions.append("t.thread_id IN (SELECT c.thread_id FROM comments_fts f JOIN comments c ON c.rowid=f.rowid WHERE comments_fts MATCH ?)")
-        params.append(fts)
+    for operator, fts in (("IN", _search_expression(query)),
+                          ("NOT IN", " OR ".join(_search_expression(term) for term in excluded_terms))):
+        if fts:
+            conditions.append(f"t.thread_id {operator} (SELECT c.thread_id FROM comments_fts f "
+                              "JOIN comments c ON c.rowid=f.rowid WHERE comments_fts MATCH ?)")
+            params.append(fts)
     where = " AND ".join(conditions)
     return [dict(row) for row in conn.execute(f"""
         SELECT t.thread_id AS id,t.video_id,t.title,
@@ -293,8 +296,9 @@ def search_items(conn: sqlite3.Connection, ids: list[str], query: str) -> dict[s
     return results
 
 
-def search(conn: sqlite3.Connection, query: str, limit: int, offset: int, sort: str, video_id: str = "", *, browse: bool = False) -> dict[str, Any]:
-    descriptors = search_descriptors(conn, query, video_id, browse=browse)
+def search(conn: sqlite3.Connection, query: str, limit: int, offset: int, sort: str, video_id: str = "", *,
+           browse: bool = False, excluded_terms: tuple[str, ...] = ()) -> dict[str, Any]:
+    descriptors = search_descriptors(conn, query, video_id, browse=browse, excluded_terms=excluded_terms)
     if sort in {"likes", "most_liked"}:
         descriptors.sort(key=lambda row: -(row["like_count"] if row["like_count"] is not None else -1))
     elif sort == "oldest":
