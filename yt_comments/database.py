@@ -12,9 +12,13 @@ from .acquisition import utc_now
 from .dates import approximate_posted_at, comment_date_fields
 
 try:
-    from yt_library.search_hits import fts_expression, search_parts
+    from yt_library.search_hits import fts_expression
 except ImportError:  # Standalone tools and older YTL installations.
     fts_expression = None
+try:
+    from yt_library.search_hits import PREFIX_TOKENS, text_matcher
+except ImportError:
+    PREFIX_TOKENS = None
 
 FTS_MARK_START = "\ufdd0"
 FTS_MARK_END = "\ufdd1"
@@ -25,6 +29,8 @@ def connection(path: Path) -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.create_function("approximate_posted_at", 2, approximate_posted_at, deterministic=True)
+    if PREFIX_TOKENS is not None:
+        conn.create_function("ytl_id_matches", 2, text_matcher(identifier=True), deterministic=True)
     conn.execute("PRAGMA foreign_keys=ON")
     try:
         with conn:
@@ -198,28 +204,49 @@ def thread_payload(conn: sqlite3.Connection, thread_id: str, *, full: bool = Fal
     return result
 
 
-def search_expression(query: str) -> str:
-    if fts_expression is None:
-        return " AND ".join('"' + word.replace('"', '""') + '"' for word in query.split())
-    expression = fts_expression(query)
-    if '"' in query and len(search_parts(query)) > 1:
-        columns = ("text", "author_name", "comment_id", "thread_id")
-        return "(" + " OR ".join(f"{col} : ({expression})" for col in columns) + ")"
-    return expression
+def matching_comments(conn: sqlite3.Connection, queries: tuple[str, ...], *, mark: bool = False) -> tuple[str, list]:
+    """Match all words in one field. Treat each exclusion as a separate query."""
+    ids = PREFIX_TOKENS is not None and conn.execute("PRAGMA user_version").fetchone()[0] >= 2
+    columns = ("text", "author_name")
+    expressions = []
+    for query in queries:
+        expression = (fts_expression(query, PREFIX_TOKENS) if fts_expression else
+                      " AND ".join('"' + word.replace('"', '""') + '"*' for word in query.split()))
+        if not expression:
+            continue
+        if PREFIX_TOKENS is None:
+            expressions.append(f"({expression})")
+        else:
+            expressions.extend(f"{column} : ({expression})" for column in columns)
+    marks = ", highlight(comments_fts,1,?,?) AS author, highlight(comments_fts,0,?,?) AS body" if mark else ""
+    params = [FTS_MARK_START, FTS_MARK_END] * 2 if mark else []
+    params.append(" OR ".join(expressions) or '""')
+    sql = f"SELECT rowid AS matched_id{marks} FROM comments_fts WHERE comments_fts MATCH ?"
+    if ids:
+        # The FTS tokenizer splits punctuation inside IDs and cannot match interior fragments.
+        extra = ", NULL, NULL" if mark else ""
+        sql = f"""WITH hits AS MATERIALIZED ({sql})
+                  SELECT * FROM hits UNION ALL SELECT c.rowid{extra} FROM comments c
+                  WHERE c.rowid NOT IN (SELECT matched_id FROM hits)
+                    AND EXISTS (SELECT 1 FROM json_each(?) q
+                                WHERE ytl_id_matches(c.comment_id,q.value) OR ytl_id_matches(c.thread_id,q.value))"""
+        params.append(json.dumps([q.strip().casefold() for q in queries]))
+    return sql, params
 
 
 def channel_search_lines(conn: sqlite3.Connection, video_ids: list[str], query: str) -> dict[str, list[dict]]:
     result: dict[str, list[dict]] = {}
-    for row in conn.execute("""
-        SELECT t.video_id, c.thread_id, c.comment_id,
-               highlight(comments_fts,1,?1,?2) AS author,
-               highlight(comments_fts,0,?1,?2) AS body
-        FROM comments_fts JOIN comments c ON c.rowid=comments_fts.rowid
+    if not query.strip():
+        return result
+    sql, params = matching_comments(conn, (query,), mark=True)
+    for row in conn.execute(f"""
+        SELECT t.video_id, c.thread_id, c.comment_id, h.author, h.body
+        FROM ({sql}) h JOIN comments c ON c.rowid=h.matched_id
         JOIN threads t ON t.thread_id=c.thread_id
-        WHERE comments_fts MATCH ? AND t.video_id IN (SELECT value FROM json_each(?))
+        WHERE t.video_id IN (SELECT value FROM json_each(?))
           AND EXISTS(SELECT 1 FROM comments own WHERE own.thread_id=t.thread_id AND own.is_current_user=1)
         ORDER BY t.last_activity_at DESC, t.thread_id, c.position, c.comment_id
-    """, (FTS_MARK_START, FTS_MARK_END, search_expression(query), json.dumps(video_ids))):
+    """, (*params, json.dumps(video_ids))):
         result.setdefault(row["video_id"], []).extend(comment_hits(row))
     return result
 
@@ -228,7 +255,7 @@ def comment_hits(row: sqlite3.Row) -> list[dict]:
     hits = []
     for field, label, key in (("comment_author", "Author", "author"), ("comment_body", "", "body")):
         marked = row[key]
-        if FTS_MARK_START in marked:
+        if marked and FTS_MARK_START in marked:
             hits.append({"field": field, "label": label, "markedText": marked,
                          "target": row["thread_id"] + "/" + row["comment_id"]})
     return hits
@@ -236,15 +263,15 @@ def comment_hits(row: sqlite3.Row) -> list[dict]:
 
 def comment_matches(conn: sqlite3.Connection, query: str, ids: list[str]) -> dict[str, dict[str, dict]]:
     matches: dict[str, dict[str, dict]] = {}
-    if not (expression := search_expression(query)) or not ids:
+    if not query.strip() or not ids:
         return matches
-    for row in conn.execute("""
-        SELECT c.*,
-               highlight(comments_fts,1,?1,?2) AS author, highlight(comments_fts,0,?1,?2) AS body
-        FROM comments_fts JOIN comments c ON c.rowid=comments_fts.rowid
-        WHERE comments_fts MATCH ? AND c.thread_id IN (SELECT value FROM json_each(?))
+    sql, params = matching_comments(conn, (query,), mark=True)
+    for row in conn.execute(f"""
+        SELECT c.*, h.author, h.body
+        FROM ({sql}) h JOIN comments c ON c.rowid=h.matched_id
+        WHERE c.thread_id IN (SELECT value FROM json_each(?))
         ORDER BY c.is_current_user DESC, c.position
-    """, (FTS_MARK_START, FTS_MARK_END, expression, json.dumps(ids))):
+    """, (*params, json.dumps(ids))):
         comment = dict(row)
         comment["hits"] = comment_hits(row)
         del comment["author"], comment["body"]
@@ -268,12 +295,12 @@ def search_descriptors(
     if video_ids is not None:
         conditions.append("t.video_id IN (SELECT value FROM json_each(?))")
         params.append(json.dumps(sorted(video_ids)))
-    for operator, fts in (("IN", search_expression(query)),
-                          ("NOT IN", " OR ".join(search_expression(term) for term in excluded_terms))):
-        if fts:
-            conditions.append(f"t.thread_id {operator} (SELECT c.thread_id FROM comments_fts f "
-                              "JOIN comments c ON c.rowid=f.rowid WHERE comments_fts MATCH ?)")
-            params.append(fts)
+    for operator, terms in (("IN", (query,) if query.strip() else ()), ("NOT IN", excluded_terms)):
+        if terms:
+            sql, args = matching_comments(conn, terms)
+            conditions.append(f"t.thread_id {operator} (SELECT c.thread_id FROM ({sql}) h "
+                              "JOIN comments c ON c.rowid=h.matched_id)")
+            params.extend(args)
     where = " AND ".join(conditions)
     return [dict(row) for row in conn.execute(f"""
         SELECT t.thread_id AS id,t.video_id,t.title,

@@ -48,9 +48,10 @@ Counts represent videos with captured participating threads; pending history
 references do not count yet.
 With a host supporting `search_exclusions_v1`, `festival -remix` in Comments
 excludes any thread containing a match for `remix`, including in a reply.
-With `search_phrases_v1`, `festival "live stream"` requires both parts in a
-single field of one comment. `festival -"live stream"` excludes threads
-containing the phrase.
+With `search_prefixes_v1`, unquoted words match prefixes in any order within
+one comment body or one author name. Double quotes require consecutive whole
+words. `festival -"live stream"` excludes threads containing the phrase.
+Comment and thread IDs accept fragments anywhere or a full quoted ID.
 Selecting **no comments** excludes the separate thread cards. Parent and child
 selections use the shared video-filter controls and persist across reloads.
 In global search, comment cards appear only for a nonblank matching search. One card represents
